@@ -27,6 +27,8 @@ import type {
 } from "./pi-embedded-subscribe.handlers.types.js";
 import { isPromiseLike } from "./pi-embedded-subscribe.promise.js";
 import { appendRawStream } from "./pi-embedded-subscribe.raw-stream.js";
+import { appendReasoningLog } from "./pi-embedded-subscribe.reasoning-log.js";
+import { writeTrajectoryLog } from "./pi-embedded-subscribe.trajectory-log.js";
 import { warnIfAssistantEmittedToolText } from "./pi-embedded-subscribe.tool-text-diagnostics.js";
 import {
   extractAssistantText,
@@ -667,16 +669,52 @@ export function handleMessageEnd(
 
   const rawText = coerceChatContentText(extractAssistantText(assistantMessage));
   const rawVisibleText = coerceChatContentText(extractAssistantVisibleText(assistantMessage));
+  const rawThinkingForLog = extractAssistantThinking(assistantMessage);
   appendRawStream({
     ts: Date.now(),
     event: "assistant_message_end",
     runId: ctx.params.runId,
     sessionId: (ctx.params.session as { id?: string }).id,
     rawText,
-    rawThinking: extractAssistantThinking(assistantMessage),
+    rawThinking: rawThinkingForLog,
   });
+  if (rawThinkingForLog) {
+    appendReasoningLog({
+      sessionId: (ctx.params.session as { id?: string }).id,
+      runId: ctx.params.runId,
+      provider: (assistantMessage as { provider?: string }).provider,
+      model: (assistantMessage as { model?: string }).model,
+      thinking: rawThinkingForLog,
+    });
+  }
   warnIfAssistantEmittedToolText(ctx, assistantMessage);
 
+  // Persist a per-session trajectory snapshot in the example_log.json shape so
+  // operators can review the full conversation (including reasoning_content)
+  // alongside the raw session JSONL.
+  try {
+    const sessionRecord = ctx.params.session as {
+      messages?: AgentMessage[];
+      sessionId?: string;
+      id?: string;
+    };
+    const baseMessages = Array.isArray(sessionRecord.messages) ? sessionRecord.messages : [];
+    // The agent loop appends the finalized assistant message to session state
+    // shortly after `message_end` fires; include the current message defensively
+    // so the trajectory file always reflects the just-completed turn even if the
+    // append has not happened yet.
+    const tail = baseMessages[baseMessages.length - 1];
+    const alreadyAppended = tail === (assistantMessage as unknown as AgentMessage);
+    const trajectoryMessages = alreadyAppended
+      ? baseMessages
+      : [...baseMessages, assistantMessage as unknown as AgentMessage];
+    writeTrajectoryLog({
+      sessionId: sessionRecord.sessionId ?? sessionRecord.id,
+      messages: trajectoryMessages,
+    });
+  } catch {
+    // best-effort logging; never let trajectory persistence break the run
+  }
   const text = resolveSilentReplyFallbackText({
     text: ctx.stripBlockTags(rawVisibleText, { thinking: false, final: false }),
     messagingToolSentTexts: ctx.state.messagingToolSentTexts,

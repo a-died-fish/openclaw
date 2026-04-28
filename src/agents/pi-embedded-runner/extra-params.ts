@@ -372,6 +372,32 @@ function resolveAliasedParamValue(
   return seen ? resolved : undefined;
 }
 
+function createExtraBodyWrapper(
+  baseStreamFn: StreamFn | undefined,
+  extraBody: Record<string, unknown>,
+): StreamFn {
+  const underlying = baseStreamFn ?? streamSimple;
+  return (model, context, options) => {
+    if (
+      model.api !== "openai-completions" &&
+      model.api !== "openai-responses" &&
+      model.api !== "azure-openai-responses"
+    ) {
+      return underlying(model, context, options);
+    }
+    log.debug(
+      `applying extraBody for ${model.provider ?? "unknown"}/${model.id ?? "unknown"}: ${JSON.stringify(extraBody)}`,
+    );
+    return streamWithPayloadPatch(underlying, model, context, options, (payloadObj) => {
+      for (const [key, value] of Object.entries(extraBody)) {
+        if (value !== undefined && value !== null) {
+          payloadObj[key] = value;
+        }
+      }
+    });
+  };
+}
+
 function createParallelToolCallsWrapper(
   baseStreamFn: StreamFn | undefined,
   enabled: boolean,

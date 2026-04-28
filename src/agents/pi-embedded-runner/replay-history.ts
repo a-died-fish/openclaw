@@ -47,6 +47,7 @@ import {
   dropReasoningFromHistory,
   dropThinkingBlocks,
   stripInvalidThinkingSignatures,
+  stripNonReplayableThinkingBlocks,
 } from "./thinking.js";
 
 const INTER_SESSION_PREFIX_BASE = "[Inter-session message]";
@@ -640,7 +641,11 @@ export async function sanitizeSessionHistory(params: {
   const droppedThinking = policy.dropThinkingBlocks
     ? dropThinkingBlocks(droppedReasoning)
     : droppedReasoning;
-  const sanitizedToolCalls = sanitizeToolCallInputs(droppedThinking, {
+  // Strip non-replayable thinking blocks (e.g. DeepSeek reasoning_content)
+  // from all messages. These are informational-only and should not be sent
+  // back to the model; they are preserved in session JSONL and reasoning log.
+  const strippedNonReplayable = stripNonReplayableThinkingBlocks(droppedThinking);
+  const sanitizedToolCalls = sanitizeToolCallInputs(strippedNonReplayable, {
     allowedToolNames: params.allowedToolNames,
     allowProviderOwnedThinkingReplay,
   });

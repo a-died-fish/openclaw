@@ -235,6 +235,56 @@ function shouldPreserveCurrentToolTurnReasoning(
   return false;
 }
 
+
+/**
+ * Returns true for thinking blocks with a real Anthropic cryptographic
+ * signature or `redacted_thinking` type. OpenAI-compatible `reasoning_content`
+ * blocks store the source field name in `thinkingSignature` but that is NOT a
+ * replay signature — those blocks are informational and should not be replayed.
+ */
+function isAnthropicReplayableThinkingBlock(block: AssistantContentBlock): boolean {
+  if (!isThinkingBlock(block)) {
+    return false;
+  }
+  const record = block as { type?: unknown; signature?: unknown };
+  return record.type === "redacted_thinking" || record.signature != null;
+}
+
+/**
+ * Strip thinking blocks that are NOT replayable (i.e. not Anthropic-signed)
+ * from ALL assistant messages, including the latest one.
+ *
+ * This strips informational reasoning content from providers like DeepSeek
+ * that return `reasoning_content` without Anthropic-style signatures.
+ * The content is still preserved in the session JSONL and reasoning log.
+ */
+export function stripNonReplayableThinkingBlocks(messages: AgentMessage[]): AgentMessage[] {
+  let touched = false;
+  const out: AgentMessage[] = [];
+  for (const message of messages) {
+    if (!isAssistantMessageWithContent(message)) {
+      out.push(message);
+      continue;
+    }
+    const nextContent = message.content.filter(
+      (block) => !isThinkingBlock(block) || isAnthropicReplayableThinkingBlock(block),
+    );
+    if (nextContent.length === message.content.length) {
+      out.push(message);
+      continue;
+    }
+    touched = true;
+    out.push({
+      ...message,
+      content:
+        nextContent.length > 0
+          ? nextContent
+          : ([{ type: "text", text: "" }] as AssistantContentBlock[]),
+    });
+  }
+  return touched ? out : messages;
+}
+
 function stripAllThinkingBlocks(messages: AgentMessage[]): AgentMessage[] {
   let touched = false;
   const out: AgentMessage[] = [];
